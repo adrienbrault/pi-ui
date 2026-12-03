@@ -146,7 +146,8 @@ export class Replay {
 
   /** Reports `event`; reaching the stop pauses every later wait. */
   report(event: ReplayEvent, log = true): void {
-    if (log) this.write(JSON.stringify({ t: Math.round(performance.now() - this.started), ...event }));
+    if (log)
+      this.write(JSON.stringify({ t: Math.round(performance.now() - this.started), now: performance.now(), ...event }));
     this.remember(event);
     if (!this.paused && this.stop && reached(this.stop, event)) this.pause();
   }
@@ -169,6 +170,7 @@ export class Replay {
     this.write(
       JSON.stringify({
         t: Math.round(performance.now() - this.started),
+        now: performance.now(),
         type: "paused",
         stop: this.stop ? formatStop(this.stop) : "",
       }),

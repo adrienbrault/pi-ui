@@ -50,6 +50,24 @@ export async function replaySmoke(): Promise<void> {
     );
     console.log("replay smoke: paused mid-thought; ANSI and PNG written");
 
+    // A GIF is pi's own writes on the virtual clock: the thought streams across many frames, in order.
+    const gif = join(out, "thinking.gif");
+    await replay(parseOptions([FIXTURE, "--until", "message:1@40%", "--gif", gif]));
+    const writes = readFileSync(gif.replace(/\.gif$/, ".cast"), "utf8")
+      .trim()
+      .split("\n")
+      .slice(1)
+      .map((line) => JSON.parse(line) as [number, string, string]);
+    const times = writes.map(([time]) => time);
+    assert(
+      times.every((time, i) => i === 0 || time >= times[i - 1]!),
+      `the cast's times should only grow: ${times.join(" ")}`,
+    );
+    const streamed = writes.filter(([time, , text]) => time > 0 && text.includes("greeting")).length;
+    assert(streamed >= 5, `the thought should stream across frames, saw ${streamed} writes of it`);
+    assert(readFileSync(gif).subarray(0, 3).toString() === "GIF", "the GIF should be a GIF");
+    console.log(`replay smoke: a GIF of pi's own writes, the thought in ${streamed} timed frames`);
+
     const endAnsi = join(out, "end.ans");
     const end = await replay(
       parseOptions([FIXTURE, "--speed", "4", "--height", "60", "--ansi", endAnsi, "--settle", "800"]),

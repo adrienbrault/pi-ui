@@ -18,8 +18,9 @@
  * and time stands still while pi does real work. A capture is therefore the same on every run:
  * the replay stops at the same instant, the clock runs `--settle` virtual milliseconds further and
  * holds, and the driver captures once the screen has stopped changing. Each mouse action runs the
- * clock `--settle` further again. Without `--gif` the clock runs as fast as pi renders, so a long
- * session replays in seconds; with `--gif` it keeps the recorded pace.
+ * clock `--settle` further again. The clock runs as fast as pi renders, so a long session replays
+ * in seconds. A GIF is pi's own output: every write it made to the terminal, logged with its
+ * virtual time (clock-preload.ts), so it holds every frame pi drew, at the moment it drew it.
  *
  * What does not replay as recorded:
  * - pi's own clocks run on replay time: a running thought's timer, the spinner, and each tool's
@@ -58,7 +59,8 @@ import { tmpdir } from "node:os";
 import { basename, dirname, join, resolve } from "node:path";
 import { piInstallRoot } from "../../design-system/lib/pi.ts";
 import { tmuxSession } from "../tmux.ts";
-import { asciicast, distinct, type Frame, renderGif, renderPng } from "./capture.ts";
+import { asciicast, renderGif, renderPng, streamCast, type Write } from "./capture.ts";
+import { GO_AT } from "./clock.ts";
 import type { Command, ReplayConfig } from "./extension.ts";
 import { assistantSteps, buildScript, liveSteps, outline, parseSession, type Script } from "./session.ts";
 import { formatStop, parseStop, reached, type Stop, type TimedEvent } from "./stops.ts";
@@ -92,15 +94,19 @@ Replays a recorded pi session in pi, offline, and captures the screen.
                        (TEXT on no row, or on more than one, is an error listing them)
   --click-row N        after the pause, click screen row N (1-based), in the middle of the pane
   --key KEY            after the pause, press KEY: left, right, up, down, escape, enter, or one character
+  --wait MS            after the pause, run the clock MS virtual milliseconds with no input:
+                       a hold in a GIF between two actions
   --scroll N           after the pause, turn the mouse wheel N notches up (negative: down)
   --settle MS          virtual time the clock runs after the pause and after each action,
                        before it holds for the capture (default 200)
   --shot FILE.png      a PNG of the final screen
   --ansi FILE          the final screen as ANSI text
-  --gif FILE.gif       a GIF from --from (default: pi's first screen) to the pause,
-                       and its asciicast next to it as FILE.cast
+  --gif FILE.gif       a GIF from --from (default: the replay's start) to the pause and the
+                       actions after it, and its asciicast next to it as FILE.cast: every
+                       frame pi drew, at the replay's pace
   --from SPEC          where the GIF starts, reached as --until is
-  --fps N              GIF frames per second (default 12)
+  --fps N              the GIF's highest frame rate (default 30); pi's frames closer
+                       together than that are dropped
   --font-size N        render font size in pixels (default 16)
   --timeout S          give up after S seconds (default: 1.5 times the replay's length, plus 60)
   --keep               leave tmux running and keep the work directory
@@ -112,6 +118,7 @@ export type Action =
   | { kind: "hover" | "click"; text: string }
   | { kind: "clickRow"; row: number }
   | { kind: "key"; key: string }
+  | { kind: "wait"; ms: number }
   | { kind: "scroll"; lines: number };
 
 /** What `--key` sends for a named key. */
@@ -192,7 +199,7 @@ export function parseOptions(argv: string[]): Options {
     shot: undefined,
     ansi: undefined,
     gif: undefined,
-    fps: 12,
+    fps: 30,
     fontSize: 16,
     timeoutS: undefined,
     keep: false,
@@ -263,6 +270,9 @@ export function parseOptions(argv: string[]): Options {
         options.actions.push({ kind: "clickRow", row });
         break;
       }
+      case "--wait":
+        options.actions.push({ kind: "wait", ms: Math.round(number(value(), flag)) });
+        break;
       case "--key": {
         const key = value();
         const sent = KEYS[key] ?? key;
@@ -424,6 +434,8 @@ export async function replay(options: Options): Promise<{ outputs: string[]; eve
   // as pi reads its working directory, so the footer shortens it to ~.
   const work = realpathSync(mkdtempSync(join(existsSync("/tmp") ? "/tmp" : tmpdir(), "pi-replay-")));
   const control = join(work, "control");
+  /** pi's writes to the terminal, with their virtual times, when a GIF is recorded. */
+  const streamPath = join(work, "stream.jsonl");
   const agent = join(work, "agent");
   const home = join(work, "home");
   mkdirSync(control);
@@ -450,7 +462,6 @@ export async function replay(options: Options): Promise<{ outputs: string[]; eve
     until: formatStop(captures[0]!.until),
     theme: options.theme,
     control,
-    clock: options.gif ? "paced" : "fast",
     settleMs: options.settleMs,
   };
   writeFileSync(join(work, "config.json"), JSON.stringify(config, null, 2));
@@ -486,6 +497,7 @@ export async function replay(options: Options): Promise<{ outputs: string[]; eve
     "PI_SKIP_VERSION_CHECK=1",
     // pi draws images only on a terminal it believes shows them; tmux never says so.
     ...(process.env.PI_IMAGE_PROTOCOL ? [`PI_IMAGE_PROTOCOL=${process.env.PI_IMAGE_PROTOCOL}`] : []),
+    ...(options.gif ? [`PI_REPLAY_STREAM=${streamPath}`] : []),
     node,
     "--import",
     join(import.meta.dir, "clock-preload.ts"),
@@ -526,25 +538,16 @@ export async function replay(options: Options): Promise<{ outputs: string[]; eve
     return fresh;
   };
 
-  const frames: Frame[] = [];
-  let recordingSince: number | undefined;
-  const sample = () => {
-    if (recordingSince === undefined || !options.gif) return;
-    frames.push({ time: (performance.now() - recordingSince) / 1000, pane: captureStyled() });
-  };
-  const tickMs = options.gif ? 1000 / options.fps : 50;
+  const tickMs = 50;
   const deadline = performance.now() + timeoutMs;
   const dead = () => tmux("display-message", "-p", "-t", SESSION, "#{pane_dead}").trim() === "1";
   const fail = (why: string): never => {
     throw new Error(`${why}\n--- pane ---\n${capture()}\n--- work directory: ${work}`);
   };
-  /** Ticks until `done` holds, sampling GIF frames and reading events. */
+  /** Ticks until `done` holds, reading events. */
   const until = async (done: (fresh: TimedEvent[]) => boolean, what: string): Promise<void> => {
     for (;;) {
       const fresh = poll();
-      if (options.from && recordingSince === undefined && fresh.some((event) => reached(options.from!, event)))
-        recordingSince = performance.now();
-      sample();
       if (done(fresh)) return;
       if (dead()) fail(`pi exited while waiting for ${what}`);
       if (performance.now() > deadline) fail(`timed out waiting for ${what}`);
@@ -577,17 +580,19 @@ export async function replay(options: Options): Promise<{ outputs: string[]; eve
   const act = async (ms: number, ...report: Parameters<typeof mouse>) => {
     mouse(...report);
     mice += 1;
-    const before = count("advanced");
-    command({ type: "advance", ms, mice, keys });
-    await until(() => count("advanced") > before, "pi to read the mouse");
+    await advance(ms, "pi to read the mouse");
   };
   /** Sends a key's bytes and waits until pi has read them, then runs the clock `ms` and holds. */
   const press = async (ms: number, sent: string) => {
     tmux("send-keys", "-l", "-t", SESSION, sent);
     keys += sent.length;
+    await advance(ms, "pi to read the key");
+  };
+  /** Once pi has read every input sent so far, runs the clock `ms` further and holds. */
+  const advance = async (ms: number, what: string) => {
     const before = count("advanced");
     command({ type: "advance", ms, mice, keys });
-    await until(() => count("advanced") > before, "pi to read the key");
+    await until(() => count("advanced") > before, what);
   };
 
   const outputs: string[] = [];
@@ -611,7 +616,6 @@ export async function replay(options: Options): Promise<{ outputs: string[]; eve
     // The first paint follows the extension's ready event.
     await until(() => capture().trim().length > 0, "pi's first paint");
     await Bun.sleep(300);
-    if (!options.from) recordingSince = performance.now();
     command({ type: "go" });
     let final = "";
     for (const [index, current] of captures.entries()) {
@@ -641,6 +645,11 @@ export async function replay(options: Options): Promise<{ outputs: string[]; eve
               Math.ceil(options.width / 2),
               Math.ceil(options.height / 2),
             );
+          final = await steady();
+          continue;
+        }
+        if (action.kind === "wait") {
+          await advance(action.ms, "the clock to run");
           final = await steady();
           continue;
         }
@@ -680,14 +689,21 @@ export async function replay(options: Options): Promise<{ outputs: string[]; eve
       }
     }
     if (options.gif) {
-      if (recordingSince === undefined)
+      // The recording starts where --from was first reached, or where the replay began.
+      const startMs = options.from ? events.find((event) => reached(options.from!, event))?.now : GO_AT;
+      if (startMs === undefined)
         fail(`--from ${formatStop(options.from!)} was not reached before --until ${formatStop(options.until)}`);
+      // It ends where the clock last held: after the pause, or after the last action's settle.
+      const endMs = Math.max(...events.map((event) => event.now));
+      const writes = readFileSync(streamPath, "utf8")
+        .split("\n")
+        .filter(Boolean)
+        .map((line) => JSON.parse(line) as Write);
       mkdirSync(dirname(options.gif), { recursive: true });
-      const recorded = distinct([...frames, { time: (performance.now() - (recordingSince ?? 0)) / 1000, pane: final }]);
       // The cast stays next to the GIF: asciinema plays it, agg renders it again.
       const cast = options.gif.replace(/\.gif$/i, "") + ".cast";
-      writeFileSync(cast, asciicast(recorded, options.width, options.height));
-      renderGif(cast, options.gif, { theme: options.theme, fontSize: options.fontSize });
+      writeFileSync(cast, streamCast(writes, startMs!, endMs, options.width, options.height));
+      renderGif(cast, options.gif, { theme: options.theme, fontSize: options.fontSize, fps: options.fps });
       outputs.push(options.gif, cast);
     }
   } finally {

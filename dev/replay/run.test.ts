@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { asciicast, distinct, frameOutput } from "./capture.ts";
+import { asciicast, frameOutput, streamCast, type Write } from "./capture.ts";
 import { capturesOf, checkStop, parseOptions, replaySession, rowFor } from "./run.ts";
 import { buildScript, parseSession } from "./session.ts";
 import { parseStop } from "./stops.ts";
@@ -25,6 +25,8 @@ describe("parseOptions", () => {
       "bash",
       "--scroll",
       "-3",
+      "--wait",
+      "800",
       "--gif",
       "out.gif",
     ]);
@@ -35,6 +37,7 @@ describe("parseOptions", () => {
       { kind: "click", text: "Ran 6" },
       { kind: "hover", text: "bash" },
       { kind: "scroll", lines: -3 },
+      { kind: "wait", ms: 800 },
     ]);
     expect(options.gif).toEndWith("/out.gif");
   });
@@ -43,6 +46,7 @@ describe("parseOptions", () => {
     expect(() => parseOptions([])).toThrow("session file is required");
     expect(() => parseOptions(["a.jsonl", "--speed", "0"])).toThrow("--speed");
     expect(() => parseOptions(["a.jsonl", "--theme", "blue"])).toThrow("--theme");
+    expect(() => parseOptions(["a.jsonl", "--wait", "0"])).toThrow("--wait");
     expect(() => parseOptions(["a.jsonl", "--start", "message:2"])).toThrow("--start takes turn:N");
     expect(() => parseOptions(["a.jsonl", "b.jsonl"])).toThrow("unknown argument");
   });
@@ -135,23 +139,41 @@ describe("capture", () => {
     expect(output).toContain("\x1b[48;2;1;2;3m one\r\n\r\n two\r\n\x1b[49m three");
   });
 
-  test("a cast is an asciicast v2 header and one output event per frame", () => {
-    const cast = asciicast(
-      distinct([
-        { time: 0, pane: "a" },
-        { time: 0.1, pane: "a" },
-        { time: 0.25, pane: "b" },
-      ]),
-      80,
-      24,
-    )
+  test("a still is an asciicast v2 header and one output event per frame", () => {
+    const cast = asciicast([{ time: 0, pane: "a" }], 80, 24)
       .trim()
       .split("\n")
       .map((line) => JSON.parse(line));
     expect(cast[0]).toMatchObject({ version: 2, width: 80, height: 24 });
-    expect(cast.slice(1).map((event: unknown[]) => [event[0], event[1]])).toEqual([
-      [0, "o"],
-      [0.25, "o"],
+    expect(cast.slice(1).map((event: unknown[]) => [event[0], event[1]])).toEqual([[0, "o"]]);
+  });
+
+  test("a recording plays pi's writes at their virtual times, from the start, held to the end", () => {
+    const writes: Write[] = [
+      [100, "boot"],
+      [60_000, "prompt"],
+      [60_020.4, "a"],
+      [60_100, "b"],
+    ];
+    const cast = streamCast(writes, 60_000, 61_500, 80, 24)
+      .trim()
+      .split("\n")
+      .map((line) => JSON.parse(line));
+    expect(cast[0]).toMatchObject({ version: 2, width: 80, height: 24 });
+    // Writes before the start play at once; the last screen is held until the replay stopped.
+    expect(cast.slice(1)).toEqual([
+      [0, "o", "boot"],
+      [0, "o", "prompt"],
+      [0.02, "o", "a"],
+      [0.1, "o", "b"],
+      [1.5, "o", ""],
     ]);
+  });
+
+  test("a recording that ends on its last write adds nothing after it", () => {
+    const cast = streamCast([[10, "x"]], 0, 10, 80, 24)
+      .trim()
+      .split("\n");
+    expect(cast).toHaveLength(2);
   });
 });

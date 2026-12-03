@@ -1,9 +1,12 @@
 /**
- * Pane captures to files: asciicast v2 recordings, and PNG and GIF renders of them.
+ * Recordings to files: asciicast v2 casts, and PNG and GIF renders of them.
  *
- * A frame is `tmux capture-pane -e -p -N`: every row with its SGR styling and its trailing
- * blanks. In a cast, each frame redraws the whole screen from the top left with the cursor hidden.
- * `agg` renders a cast to a GIF; a PNG is the first frame of a one-frame GIF, through `ffmpeg`.
+ * A still is a pane capture: `tmux capture-pane -e -p -N`, every row with its SGR styling and its
+ * trailing blanks, drawn as one frame that redraws the whole screen from the top left with the
+ * cursor hidden. A recording is pi's own output: every write it made to the terminal, at the
+ * virtual time it made it (`streamCast`), so it holds every frame pi drew, evenly timed however
+ * fast the machine replayed it. `agg` renders a cast to a GIF; a PNG is the first frame of a
+ * one-frame GIF, through `ffmpeg`.
  *
  * Renders are reproducible: the fonts are named (macOS system fonts, no fallback search), and the
  * PNG carries no encoder string or metadata, so one cast gives the same bytes every time.
@@ -51,9 +54,21 @@ export function asciicast(frames: Frame[], width: number, height: number): strin
   return `${[JSON.stringify(header), ...events].join("\n")}\n`;
 }
 
-/** Drops each frame that repeats the one before it. */
-export function distinct(frames: Frame[]): Frame[] {
-  return frames.filter((frame, index) => index === 0 || frame.pane !== frames[index - 1]!.pane);
+/** One write pi made to the terminal: the virtual time in milliseconds, and the text. */
+export type Write = [ms: number, text: string];
+
+/**
+ * A cast of pi's own writes, timed from `startMs`. The writes before it play at once, so the cast
+ * opens on the screen pi had drawn by then; a last, empty event at `endMs` keeps the final screen
+ * until the replay held there.
+ */
+export function streamCast(writes: Write[], startMs: number, endMs: number, width: number, height: number): string {
+  const header = { version: 2, width, height, env: { TERM: "xterm-256color" } };
+  const seconds = (ms: number) => Number((Math.max(0, ms - startMs) / 1000).toFixed(3));
+  const events = writes.map(([ms, text]) => JSON.stringify([seconds(ms), "o", text]));
+  const last = writes.at(-1)?.[0] ?? startMs;
+  if (endMs > last) events.push(JSON.stringify([seconds(endMs), "o", ""]));
+  return `${[JSON.stringify(header), ...events].join("\n")}\n`;
 }
 
 function run(command: string[]): void {
@@ -64,6 +79,8 @@ function run(command: string[]): void {
 export interface RenderOptions {
   theme: string;
   fontSize: number;
+  /** The GIF's highest frame rate: agg drops frames closer together than this allows. */
+  fps?: number;
 }
 
 export function renderGif(
@@ -86,6 +103,7 @@ export function renderGif(
     "60",
     "--last-frame-duration",
     String(options.lastFrameSeconds ?? 3),
+    ...(options.fps ? ["--fps-cap", String(options.fps)] : []),
     castPath,
     gifPath,
   ]);

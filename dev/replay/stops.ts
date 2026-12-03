@@ -40,7 +40,8 @@ export type ReplayEvent =
   | { type: "finished" }
   | { type: "warning"; text: string };
 
-export type TimedEvent = ReplayEvent & { t: number };
+/** An event with when it happened: `t` from the replay's start, `now` on pi's virtual clock (`performance.now()`). */
+export type TimedEvent = ReplayEvent & { t: number; now: number };
 
 function percentage(text: string, spec: string): number {
   const pct = Number(text);
