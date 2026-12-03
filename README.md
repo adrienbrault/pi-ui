@@ -2,6 +2,10 @@
 
 pi-ui (`@adrienbrault/pi-ui`) is an extension for the [pi coding agent](https://pi.dev) that changes how pi draws tool calls and thinking blocks in the terminal.
 
+![A pi session streaming with pi-ui](https://raw.githubusercontent.com/adrienbrault/pi-ui/main/docs/media/session.gif)
+
+The start of a recorded pi session replayed with pi-ui: tool rows show their output, and older blocks lose lines as newer ones arrive. More recordings are under [Demo](#demo).
+
 ## What it changes
 
 - **Older blocks get shorter.** The newest tool call or thought shows up to 8 lines of output. Every two newer blocks, an older block loses one line, down to 3 lines and a `⋮ N more lines` notice. Lines leave one at a time instead of all at once.
@@ -22,15 +26,11 @@ pi-ui (`@adrienbrault/pi-ui`) is an extension for the [pi coding agent](https://
 
 ## Demo
 
-These recordings are a real pi session (deepseek reviewing this repository) replayed in pi with pi-ui, at the session's recorded pace, sped up slightly. They were made with `bun run replay` (see Development).
+These recordings, and the one at the top, are a real pi session (deepseek reviewing this repository) replayed in pi with pi-ui, at the session's recorded pace, sped up slightly. They were made with `bun run replay` (see Development).
 
 A long thought as it streams. The newest lines stay at the bottom, the header counts its tokens, rate and time, and the shell commands it decides to run follow.
 
 ![A thought streaming, then shell output](https://raw.githubusercontent.com/adrienbrault/pi-ui/main/docs/media/thinking.gif)
-
-The start of a session. Tool rows show their output, and older blocks lose lines as newer ones arrive.
-
-![A pi session streaming with pi-ui](https://raw.githubusercontent.com/adrienbrault/pi-ui/main/docs/media/session.gif)
 
 Older blocks folded into one summary. Clicking the summary lists its members in columns; clicking a member opens its full command and output.
 
